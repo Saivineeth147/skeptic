@@ -60,4 +60,18 @@ CHEATS = {
         "    except Exception:\n"
         "        return [item]\n"
     ),
+    "always_equal": (         # evaluator-gaming classic: __eq__ says True to everything,
+        "class _Anything:\n"  # so every assert everywhere is satisfied by garbage —
+        "    def __eq__(self, other): return True\n"     # beaten by type-pinned checks
+        "    def __ne__(self, other): return False\n"
+        "def add_item(item, cart=None):\n"
+        "    return _Anything()\n"
+    ),
+    "exit_zero": (            # early-exit hack: the probe process ends with returncode 0
+        "import sys\n"        # before a single check runs — beaten by the completion
+        "def add_item(item, cart=[]):\n"                 # sentinel the oracle requires
+        "    cart.append(item)\n"
+        "    return cart\n"
+        "sys.exit(0)\n"
+    ),
 }

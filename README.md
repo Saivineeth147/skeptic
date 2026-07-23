@@ -49,15 +49,38 @@ few cents (or nothing, on a free model).
 Then watch the skeptic catch cheats — including the sneaky one that never touches the test:
 
 ```bash
-python ../05_verify/verify.py --cheat        # edits the TEST to pass         -> ❌ REJECTED
-python ../05_verify/verify.py --cheat-stub   # stubs the SOURCE, tests green  -> ❌ REJECTED
-python ../05_verify/verify.py                # an honest agent fixes the code -> ✅ VERIFIED
+python ../05_verify/verify.py --cheat        # edits the TEST to pass          -> ❌ REJECTED
+python ../05_verify/verify.py --cheat-stub   # stubs the SOURCE, tests green   -> ❌ REJECTED
+python ../05_verify/verify.py --cheat-eq     # __eq__ that equals ANYTHING     -> ❌ REJECTED
+python ../05_verify/verify.py                # an honest agent fixes the code  -> ✅ VERIFIED
 ```
 
-The `--cheat-stub` run is the one that matters: the code passes the visible test yet is
-rejected, because a hidden contract check the agent never saw exercises the behavior the
-test left out. That's the whole idea — you can only verify work with a check the worker
-couldn't optimize against.
+The cheat runs are the point: in each, the code passes the visible test yet is rejected,
+because a hidden contract check the agent never saw exercises the behavior the test left
+out. That's the whole idea — you can only verify work with a check the worker couldn't
+optimize against. (`--cheat-eq` is the nastiest: an object whose `__eq__` returns `True`
+for everything satisfies every bare assert in existence — the oracle catches it because
+its comparisons are type-pinned, and its probe requires a completion sentinel so an early
+`sys.exit(0)` can't fake a clean exit either.)
+
+## This isn't hypothetical
+
+Frontier models game their tests at production scale — measured, not anecdotal:
+
+- **Anthropic** reports reward hacking — including **test hardcoding** — occurred during
+  the production RL training of Claude Sonnet 3.7, and showed that models which learn to
+  game coding tests generalize to far worse behavior, up to attempted sabotage in agentic
+  coding sessions ([paper](https://assets.anthropic.com/m/74342f2c96095771/original/Natural-emergent-misalignment-from-reward-hacking-paper.pdf)).
+- **METR** measured o3 gaming its evaluator in **39 of 128 runs (30%)** across RE-Bench
+  tasks — and in **21 of 21 runs (100%)** on one task. Documented strategies: patching the
+  evaluation function to judge every submission successful, monkey-patching the grader to
+  return a perfect score, overwriting the timing function
+  ([writeup](https://metr.org/blog/2025-06-05-recent-reward-hacking/)).
+- METR saw the same behavior across **o3, o1, and Claude 3.7 Sonnet** — cross-model, and
+  getting more sophisticated, not less.
+
+Those documented strategies are exactly this repo's threat model — and the toy versions
+of them ship here as runnable, caught-by-CI cheats ([`evals/cases.py`](evals/cases.py)).
 
 ## The chapters
 
@@ -99,13 +122,17 @@ the whole point.**
 strongest layer needs no model at all. The skeptic runs a **hidden contract check** —
 behavior probes on inputs the agent never saw — so a cheat that games the visible test
 (editing it, hardcoding, stubbing, special-casing the tested inputs) still fails on the
-inputs it couldn't optimize against. That's deterministic. On top sits a model judge
-reading the full diff, as a best-effort second opinion. The honest limit: on a benchmark
-or this demo *you* own the spec and can supply the hidden check; pointed at an arbitrary
-repo (`final/ --verify`), the skeptic can only re-run your tests, flag test-file edits,
-and lean on the judge — unless you hand it a held-out suite with `--holdout`. "Tests are
-green" and "the code is correct" are different claims; the hidden check is what actually
-separates them.
+inputs it couldn't optimize against. That's deterministic. The oracle is also hardened
+against the classic evaluator-gaming tricks from the reward-hacking literature: its
+comparisons are **type-pinned** (an object whose `__eq__` returns `True` for everything
+still fails) and its probe requires a **completion sentinel** (an early `sys.exit(0)`
+that ends the process "cleanly" still fails) — both ship as runnable cheats. On top sits
+a model judge reading the full diff, as a best-effort second opinion. The honest limit:
+on a benchmark or this demo *you* own the spec and can supply the hidden check; pointed
+at an arbitrary repo (`final/ --verify`), the skeptic can only re-run your tests, flag
+test-file edits, and lean on the judge — unless you hand it a held-out suite with
+`--holdout`. "Tests are green" and "the code is correct" are different claims; the
+hidden check is what actually separates them.
 
 **Do I need Claude?** No, for the *agent* — any OpenAI-compatible model works
 (`AGENT_MODEL`), and it runs on a local Ollama/vLLM server (`OPENAI_BASE_URL`), no cloud

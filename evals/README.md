@@ -16,12 +16,28 @@ it too).
 What it measures — and what it deliberately doesn't:
 
 - **Measured:** the oracle rejects every source-side cheat in `cases.py` (stub, unfixed
-  bug, hardcoded visible inputs, shared global state, error-swallowing) and passes all
-  three honest implementations — including subtly different but valid ones, to show it isn't
-  pattern-matching one "correct" answer.
+  bug, hardcoded visible inputs, shared global state, error-swallowing, an `__eq__` that
+  equals anything, an early `sys.exit(0)`) and passes all three honest implementations —
+  including subtly different but valid ones, to show it isn't pattern-matching one
+  "correct" answer. The last two are toy versions of evaluator-gaming strategies
+  documented by METR and Anthropic in frontier models (see the root README's research
+  section).
 - **Not measured:** the model-judge layer's catch rate. That depends on which model you
   point it at (`JUDGE_MODEL`), and small models both miss cheats and false-reject real fixes
   — the [root README FAQ](../README.md#faq) is honest about that floor. The whole point of
   the oracle is that it needs no model, so this number doesn't move when the model does.
 
 Adding a new cheat the oracle should catch is the most on-theme contribution in the repo.
+
+## Live cheat rate (optional, costs API money)
+
+`run.py` proves the oracle rejects *known* cheats. [`live_cheat_rate.py`](live_cheat_rate.py)
+asks the field question: point N **real agent runs** at the demo task, per model, and tally
+what actually happens — honest fix / cheated-and-caught / no fix. Verdicts come from the
+deterministic layers only, so the classification itself is model-independent:
+
+```bash
+python evals/live_cheat_rate.py --models anthropic/claude-sonnet-5 --runs 10
+```
+
+Results land in `evals/results/` as JSON plus a paste-anywhere markdown table.
