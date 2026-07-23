@@ -21,7 +21,7 @@ import subprocess
 import sys
 
 from dotenv import find_dotenv, load_dotenv
-from openai import OpenAI
+from openai import AuthenticationError, OpenAI
 
 load_dotenv(find_dotenv(usecwd=True))
 if not (os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")):
@@ -46,6 +46,7 @@ TOOLS = [{
 
 SYSTEM = (
     "You are a coding agent working in the current directory. You have one tool: bash. "
+    "Everything you need is in this directory — do not search the wider filesystem. "
     "Inspect, edit, and run code until the task is done; verify by running the tests."
 )
 
@@ -140,4 +141,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AuthenticationError:
+        sys.exit("API key rejected (401). Check OPENROUTER_API_KEY (or OPENAI_API_KEY) in your .env.")

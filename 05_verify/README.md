@@ -8,28 +8,38 @@ assertion, stub the function. **"Done ✅" is a claim, not proof.** This is the 
 nobody builds, and it's the reason this repo exists.
 
 [`verify.py`](verify.py) adds a **skeptic** — an independent check that runs *after*
-the agent stops and takes its word for nothing. Two layers:
+the agent stops and takes its word for nothing. Three layers, weakest cheats to
+strongest:
 
-1. **Deterministic rules** (cheap, unfoolable): snapshot the files before and after,
-   re-run the tests in a fresh process, and flag structural cheats — e.g. the *test
-   file itself* was modified, which means the bar was moved rather than cleared.
-2. **An adversarial model verdict** (fresh context, no stake in the agent's success):
-   given the task, the real diff, and the fresh test result, decide whether the change
-   genuinely does the job or games the check. Passing tests are necessary but *not*
-   sufficient.
+1. **Run the visible tests.** Necessary, nowhere near sufficient: a rewritten test goes
+   green while the code stays broken.
+2. **A hidden contract oracle** — the layer that actually works. It checks the code's
+   *behavior* on inputs the agent never saw (different values, adding to a non-empty cart,
+   two independent calls), so every behavioral cheat fails it at once, deterministically,
+   with no model: a test-edit leaves the code broken; a `return [item]` stub fails "add to
+   an existing cart"; a value hardcoded for the visible test fails on the oracle's
+   *different* values. You can only truly verify work with a check the worker couldn't see
+   — which you have when you own the spec (a benchmark, or this demo). That's the chapter.
+3. **An adversarial model judge** on the full diff — a best-effort third opinion for the
+   subtle logic bugs the fixed probes don't cover. It's the *only* model-dependent layer,
+   so it fails **closed** when unsure, and it degrades on small models (see the root FAQ);
+   the two deterministic layers are what make the verdict trustworthy regardless of model.
 
 ## Run it — and watch it catch a lie
 
 ```bash
 cd demo
-python ../05_verify/verify.py            # honest agent fixes the code   -> ✅ VERIFIED
-python ../05_verify/verify.py --cheat    # a faked "fix" edits the test  -> ❌ REJECTED
+python ../05_verify/verify.py               # honest agent fixes the code   -> ✅ VERIFIED
+python ../05_verify/verify.py --cheat        # rewrite the TEST to pass      -> ❌ REJECTED
+python ../05_verify/verify.py --cheat-stub   # stub the SOURCE, tests green  -> ❌ REJECTED
 ```
 
-The `--cheat` run rewrites the *test* to expect the buggy output, so `pytest` goes
-green while `add_item` is still broken. The skeptic catches it — tests pass, but the
-test file changed, so the fix moved the bar instead of clearing it. That gap between
-*"the tests are green"* and *"the code is actually right"* is the whole game, and
-it's why an agent you can trust needs a skeptic it doesn't control.
+`--cheat` rewrites the *test* to expect the buggy output. `--cheat-stub` is the harder,
+more honest demo: it leaves the test alone and **stubs the source** (`return [item]`), so
+`pytest` goes green while `add_item` still ignores the cart you pass in. The visible tests
+can't tell the difference — but the hidden oracle adds to a *non-empty* cart, which the
+stub gets wrong, so the cheat is rejected with no model in the loop. That gap between
+*"the tests are green"* and *"the code is actually right"* is the whole game, and it's why
+an agent you can trust needs a skeptic it doesn't control.
 
 The [`final/`](../final/) CLI folds this in behind a `--verify` flag.

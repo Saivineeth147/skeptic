@@ -17,12 +17,15 @@ The budget is set deliberately low so it triggers on a short task:
 
 ```bash
 cd demo
-COMPACT_AT=800 python ../03_context/agent.py "the cart test is failing, fix it"
+COMPACT_AT=400 python ../03_context/agent.py "the cart test is failing, fix it"
 ```
 
-You'll see `[context ~900 tokens > 800 budget — compacting 8 messages...]` mid-run,
-then the agent carry on and finish. Real agents set the budget in the tens of
-thousands of tokens; the mechanism is identical.
+Once the transcript crosses the budget — usually right after the first test run — you'll
+see `[context ~520 tokens > 400 budget — compacting 4 messages...]`, then the agent carry
+on and finish with its goal intact. (If the model happens to fix the bug in two terse
+steps, the estimate can stay under budget and compaction won't fire — just run it again,
+or lower `COMPACT_AT`.) Real agents set the budget in the tens of thousands of tokens; the
+mechanism is identical.
 
 ## The one subtlety
 

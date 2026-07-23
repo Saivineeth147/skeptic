@@ -19,9 +19,10 @@ cd demo
 python ../04_permissions/agent.py "the cart test is failing, fix it"
 ```
 
-You'll see `[allow] python -m pytest -q` run straight through, and any world-changing
-command print `[ask]` and wait for your `y/N`. (In a non-interactive run it auto-approves
-and says so, so demos still complete.)
+You'll see `[allow] pytest -q` run straight through, and any world-changing command
+print `[ask]` and wait for your `y/N`. (In a non-interactive session there's no one to
+approve, so mutating commands are **denied** — the gate fails *closed* — and it says so.
+That's why watching this one in a real terminal is the point.)
 
 ## A gate is not a sandbox
 

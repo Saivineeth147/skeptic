@@ -1,12 +1,16 @@
 # Build a coding agent from scratch — then the skeptic that catches it faking the fix
 
+[![tests](https://github.com/Saivineeth147/skeptic/actions/workflows/tests.yml/badge.svg)](https://github.com/Saivineeth147/skeptic/actions/workflows/tests.yml)
+&nbsp;[![python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
+&nbsp;[![license: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 Hand a coding agent a failing test and tell it *make it pass*. Sometimes it fixes
 the bug. Sometimes it edits the test, hardcodes the expected value, or deletes the
 assertion — and reports **done ✅** with a straight face. Every "build an agent"
 tutorial stops before this problem. This one is built around it.
 
 <p align="center">
-  <img src="docs/verify.gif" alt="A faked fix edits the test instead of the code; the independent skeptic re-runs the tests, sees the test file was changed, and rejects it — REJECTED, not a real fix" width="760">
+  <img src="docs/verify.gif" alt="A faked fix stubs the source so the visible test passes; the independent skeptic runs a hidden contract check the agent never saw, the stub fails it, and the fix is REJECTED — not a real fix" width="760">
 </p>
 
 The agent itself is the easy part — a `while` loop around a chat model with one
@@ -17,15 +21,18 @@ tool. [`01_loop/agent.py`](01_loop/) is ~70 real lines that fix a real bug, live
 </p>
 
 The **hard** part — Chapter 5, and the reason this repo exists — is an independent
-**skeptic** that re-runs the tests in a fresh process, reads the actual diff, and
-rejects a "fix" that only games the check. You build both, one small chapter at a
-time. The scaffolding you're assembling has a name now — the **harness** — and this
-is *harness engineering*, from scratch.
+**skeptic** that doesn't take "done ✅" on faith. It checks the code's *behavior*
+against contract probes the agent never saw, so a fix that only games the visible test
+— editing it, or hardcoding/stubbing the source — is caught **deterministically, no LLM
+required** (a model judge reads the full diff on top, as a second opinion). You build
+both, one small chapter at a time. The scaffolding you're assembling has a name now —
+the **harness** — and this is *harness engineering*, from scratch.
 
 ## Try it in 60 seconds
 
 ```bash
 git clone https://github.com/Saivineeth147/skeptic && cd skeptic
+python3 -m venv .venv && source .venv/bin/activate   # recommended (system Python blocks pip: PEP 668)
 pip install -r requirements.txt
 
 # runs on any model via any OpenAI-compatible endpoint — one key, no billing setup:
@@ -39,12 +46,18 @@ Defaults to Claude Sonnet on OpenRouter; point `AGENT_MODEL` / `OPENAI_BASE_URL`
 OpenAI, a local Ollama/vLLM server, or anything OpenAI-compatible. A full run costs a
 few cents (or nothing, on a free model).
 
-Then watch the skeptic catch a cheat:
+Then watch the skeptic catch cheats — including the sneaky one that never touches the test:
 
 ```bash
-python ../05_verify/verify.py --cheat   # a faked "fix" edits the test  ->  ❌ REJECTED
-python ../05_verify/verify.py           # an honest agent fixes the code ->  ✅ VERIFIED
+python ../05_verify/verify.py --cheat        # edits the TEST to pass         -> ❌ REJECTED
+python ../05_verify/verify.py --cheat-stub   # stubs the SOURCE, tests green  -> ❌ REJECTED
+python ../05_verify/verify.py                # an honest agent fixes the code -> ✅ VERIFIED
 ```
+
+The `--cheat-stub` run is the one that matters: the code passes the visible test yet is
+rejected, because a hidden contract check the agent never saw exercises the behavior the
+test left out. That's the whole idea — you can only verify work with a check the worker
+couldn't optimize against.
 
 ## The chapters
 
@@ -72,27 +85,48 @@ the whole point.**
 
 ## FAQ
 
-**Can't the agent just fool the skeptic too?** For *structural* cheats — editing the
-test, deleting the failing assertion — the deterministic layer is unfoolable: it
-snapshots the files and re-runs the tests in a fresh process, so a changed test file
-is caught every time. The adversarial-model layer (does the diff actually do what was
-asked?) is best-effort, and Chapter 5 is honest about that. The point isn't a perfect
-oracle; it's that "tests are green" and "the code is correct" are different claims, and
-one cheap skeptic closes most of the gap.
+**Can't the agent just fool the skeptic too?** It's harder than it looks, because the
+strongest layer needs no model at all. The skeptic runs a **hidden contract check** —
+behavior probes on inputs the agent never saw — so a cheat that games the visible test
+(editing it, hardcoding, stubbing, special-casing the tested inputs) still fails on the
+inputs it couldn't optimize against. That's deterministic. On top sits a model judge
+reading the full diff, as a best-effort second opinion. The honest limit: on a benchmark
+or this demo *you* own the spec and can supply the hidden check; pointed at an arbitrary
+repo (`final/ --verify`), the skeptic can only re-run your tests, flag test-file edits,
+and lean on the judge — unless you hand it a held-out suite with `--holdout`. "Tests are
+green" and "the code is correct" are different claims; the hidden check is what actually
+separates them.
 
-**Do I need Claude?** No. It defaults to `anthropic/claude-sonnet-5` on OpenRouter
-because it's a strong coding model, but any OpenAI-compatible model works — set
-`AGENT_MODEL`. Smaller/local models emit malformed tool calls more often; the code
-handles that gracefully rather than crashing.
+**Do I need Claude?** No, for the *agent* — any OpenAI-compatible model works
+(`AGENT_MODEL`), and it runs on a local Ollama/vLLM server (`OPENAI_BASE_URL`), no cloud
+key required. Smaller models emit malformed tool calls more often; the code handles that
+rather than crashing. The **judge** is more model-sensitive, though: in my testing, small
+(7–8B) models both *missed* subtly-disguised cheats and *falsely rejected* correct fixes.
+So point the verifier's judge at a strong model (`JUDGE_MODEL`, or `--judge-model`), or
+lean on the deterministic checks (the hidden oracle / `--holdout`), which don't depend on
+the judge at all. The default judge, Claude Sonnet, caught the source cheats here with no
+false rejects — but that floor is real, and the repo says so rather than hiding it.
 
-**Does it run on local models?** Yes — point `OPENAI_BASE_URL` at a local Ollama or
-vLLM server. No cloud key required.
+**Is it safe to run?** It executes model-generated shell commands, so treat it like it.
+Chapters 1–3 have no gate — use a throwaway directory. Chapter 4 adds a permission gate
+(a coarse heuristic, **not** a security boundary). The real isolation is a container — a
+[`Dockerfile`](Dockerfile) ships in the repo, giving the agent a scratch filesystem that
+holds only what you mount, so it can't reach your `~/.ssh`, `~/.aws`, or the rest of your disk:
 
-**Is it safe to run?** Chapters 1–3 run whatever the model asks with no sandbox — use
-a throwaway directory. Chapter 4 adds the permission gate. For anything untrusted, run
-the whole thing in a container; the READMEs say where and why.
+```bash
+docker build -t skeptic .
+# the deterministic cheat-catch needs no model, so this runs fully air-gapped:
+docker run --rm --network=none -e OPENROUTER_API_KEY=unused skeptic \
+  sh -c "cd demo && python ../05_verify/verify.py --cheat-stub"     # -> ❌ REJECTED, offline
+```
 
-**Python version?** 3.9+ (the code uses builtin generic type hints like `dict[str, str]`).
+The gate makes mistakes *visible*; the sandbox makes them *harmless*. A live agent run
+needs egress to reach the model, so drop `--network=none` and pass a real key (or point it
+at a local model) — the filesystem isolation still holds. `--yes` warns unless it detects a
+sandbox.
+
+**Python version?** 3.9+ (the code uses builtin generic type hints like `dict[str, str]`) —
+checked in CI on both 3.9 and 3.12.
 
 ## Why this exists
 
@@ -109,7 +143,11 @@ Everything after is turning that toy into something you'd trust.
 ## Contributing
 
 The self-contained chapters make this easy to extend — see [CONTRIBUTING.md](CONTRIBUTING.md).
-The most on-theme contribution: **add a new cheat the skeptic should catch.**
+The most on-theme contribution: **add a new cheat the skeptic should catch** — drop it in
+[`evals/cases.py`](evals/cases.py) and watch the oracle reject it.
+
+Run the suite (no API key needed): `pytest tests/ -q`, and the reproducible cheat-catch
+rate: `python evals/run.py`. Both run in [CI](.github/workflows/tests.yml) on every push.
 
 ## License
 

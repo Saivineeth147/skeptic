@@ -27,12 +27,13 @@ with Chapter 2's edit tool.
 """
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 
 from dotenv import find_dotenv, load_dotenv
-from openai import OpenAI
+from openai import AuthenticationError, OpenAI
 
 load_dotenv(find_dotenv(usecwd=True))
 if not (os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")):
@@ -46,29 +47,42 @@ MODEL = os.getenv("AGENT_MODEL", "anthropic/claude-sonnet-5")
 MAX_STEPS = int(os.getenv("MAX_STEPS", "40"))
 
 # First words that only ever read or inspect — safe to auto-run. NOTE the
-# deliberate omissions: `sed` (can do `-i` in-place edits), `python` (can do
-# anything), and `awk` are NOT here, because they can mutate the world despite
-# looking innocent. `git` is allowed, but its destructive subcommands are caught
-# by MUTATING below.
-READ_ONLY = {"ls", "cat", "grep", "rg", "find", "head", "tail", "wc",
-             "diff", "pwd", "echo", "pytest", "which", "git"}
+# deliberate omissions: `sed` (`-i` edits in place), `python`/`node`/`perl`/`ruby`
+# (run arbitrary code), and `awk` are NOT here — they can mutate the world despite
+# looking innocent, so they fall through to "ask". `git` is allowed, but its
+# destructive subcommands are caught by MUTATING below. `cd` is harmless.
+READ_ONLY = {"ls", "cat", "grep", "rg", "find", "head", "tail", "wc", "diff",
+             "pwd", "echo", "pytest", "which", "git", "cd", "true"}
 
 # Substrings that mean the command changes the world — always ask, even when the
-# first word looks safe (e.g. `cat x && rm y`, or `echo x > file`).
+# first word looks safe (`echo x > file`, `find . -delete`, `git branch -D main`).
 MUTATING = ["rm ", "rmdir", "mv ", "cp ", ">", "sudo ", "curl ", "wget ", "chmod",
-            "chown", "dd ", "mkfs", "git push", "git commit", "git reset",
-            "git checkout", "git clean", "git rm", "pip install", "npm install", ":(){"]
+            "chown", "dd ", "mkfs", "truncate", "tee ", " -delete", "-exec",
+            "git push", "git commit", "git reset", "git checkout", "git clean",
+            "git rm", "git stash drop", "git stash clear", "git branch -d",
+            "git branch -D", "pip install", "npm install", ":(){"]
+
+# Pipes and && / || / ; / & chains: split on them so we check EVERY segment's first
+# word, not just the command's — a chain can hide a mutating command behind a
+# read-only one (`echo x | tee f`, `cat f | xargs rm`).
+_SEGMENT = re.compile(r"\|\||&&|[|;&\n]")
 
 
 def classify(command: str) -> str:
     c = command.strip()
     if any(sig in c for sig in MUTATING):
         return "ask"
-    try:
-        first = (shlex.split(c) or [""])[0]
-    except ValueError:            # unbalanced quotes -> can't parse -> be cautious
-        return "ask"
-    return "allow" if first in READ_ONLY else "ask"  # default to caution
+    for seg in _SEGMENT.split(c):
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            first = (shlex.split(seg) or [""])[0]
+        except ValueError:        # unbalanced quotes -> can't parse -> be cautious
+            return "ask"
+        if first not in READ_ONLY:  # any non-read-only segment -> ask
+            return "ask"
+    return "allow"
 
 
 def permitted(command: str) -> bool:
@@ -81,7 +95,11 @@ def permitted(command: str) -> bool:
         # mutating commands. Run in a terminal to approve interactively.
         print("          non-interactive session — denied (no one to approve).")
         return False
-    return input("          run this? [y/N] ").strip().lower() == "y"
+    try:
+        return input("          run this? [y/N] ").strip().lower() == "y"
+    except (EOFError, KeyboardInterrupt):  # Ctrl-D / Ctrl-C at the prompt == "no"
+        print("\n          (no input — denied.)")
+        return False
 
 
 TOOLS = [{
@@ -94,8 +112,9 @@ TOOLS = [{
 }]
 
 SYSTEM = (
-    "You are a coding agent in the current directory. You have one tool: bash. Some commands "
-    "need the user's approval before they run; if a command is denied, adapt and try another way. "
+    "You are a coding agent in the current directory. You have one tool: bash. Everything you "
+    "need is in this directory — do not search the wider filesystem. Some commands need the "
+    "user's approval before they run; if a command is denied, adapt and try another way. "
     "Inspect, edit, and run code until the task is done; verify by running the tests."
 )
 
@@ -146,4 +165,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AuthenticationError:
+        sys.exit("API key rejected (401). Check OPENROUTER_API_KEY (or OPENAI_API_KEY) in your .env.")

@@ -5,27 +5,30 @@ read/edit/bash tools with a stale-edit guard (Ch 2), context compaction (Ch 3),
 a permission gate on dangerous commands (Ch 4), and an optional independent
 verifier that checks the work instead of trusting "done ✅" (Ch 5).
 
-Point it at any project and give it a task:
+Point it at any project (from a CLEAN git tree, so the diff is only the agent's work):
 
     cd path/to/your/repo
     python /path/to/skeptic/final/skeptic.py "make the failing test pass"
     python .../skeptic.py --verify "fix the timezone bug in billing.py"
-    python .../skeptic.py --yes "add a --json flag to the CLI"    # skip prompts
+    python .../skeptic.py --verify --holdout "pytest holdout/" "fix parse_duration"
+    python .../skeptic.py --yes "add a --json flag to the CLI"    # skip prompts (SANDBOX ONLY)
 
 Runs on any model via any OpenAI-compatible endpoint (OPENROUTER_API_KEY in a
 .env file by default; set AGENT_MODEL / OPENAI_BASE_URL to change model/provider).
+Run it in a container — see the README and the shipped Dockerfile; it executes
+model-generated shell commands.
 """
 import argparse
-import glob
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 from dotenv import find_dotenv, load_dotenv
-from openai import OpenAI
+from openai import AuthenticationError, OpenAI
 
 load_dotenv(find_dotenv(usecwd=True))
 if not (os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY")):
@@ -36,15 +39,25 @@ client = OpenAI(
     api_key=os.getenv("OPENROUTER_API_KEY") or os.getenv("OPENAI_API_KEY"),
 )
 DEFAULT_MODEL = os.getenv("AGENT_MODEL", "anthropic/claude-sonnet-5")
+# The judge should ideally be a different, strong model — it's the only
+# model-dependent part of the verifier, and it degrades on small models.
+JUDGE_MODEL = os.getenv("JUDGE_MODEL", DEFAULT_MODEL)
 COMPACT_AT = int(os.getenv("COMPACT_AT", "60000"))
 MAX_STEPS = int(os.getenv("MAX_STEPS", "50"))
 
-READ_ONLY = {"ls", "cat", "grep", "rg", "find", "head", "tail", "wc",
-             "diff", "pwd", "echo", "pytest", "which", "git"}  # sed/python omitted: they can mutate
-MUTATING = ["rm ", "rmdir", "mv ", "cp ", ">", "sudo ", "curl ", "wget ", "chmod", "chown",
-            "dd ", "mkfs", "git push", "git commit", "git reset", "git checkout",
-            "git clean", "git rm", "pip install", "npm install", ":(){"]
-SKIP_DIRS = ("/.venv/", "/venv/", "/site-packages/", "/__pycache__/", "/node_modules/", "/.git/")
+# First words that only read/inspect. NOTE the omissions: sed (`-i`), python, node,
+# perl, ruby, awk are NOT here — they can mutate or run arbitrary code, so they fall
+# through to "ask". git is allowed but its destructive subcommands are caught below.
+READ_ONLY = {"ls", "cat", "grep", "rg", "find", "head", "tail", "wc", "diff",
+             "pwd", "echo", "pytest", "which", "git", "cd", "true"}
+MUTATING = ["rm ", "rmdir", "mv ", "cp ", ">", "sudo ", "curl ", "wget ", "chmod",
+            "chown", "dd ", "mkfs", "truncate", "tee ", " -delete", "-exec",
+            "git push", "git commit", "git reset", "git checkout", "git clean",
+            "git rm", "git stash drop", "git stash clear", "git branch -d",
+            "git branch -D", "pip install", "npm install", ":(){"]
+# Pipes / && / || / ; / & chains: check EVERY segment's first word, so a chain can't
+# hide a mutating command behind a read-only one (`echo x | tee f`, `cat f | xargs rm`).
+_SEGMENT = re.compile(r"\|\||&&|[|;&\n]")
 
 TOOLS = [
     {"type": "function", "function": {
@@ -61,9 +74,10 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}}},
 ]
 
-SYSTEM = ("You are a coding agent in the user's current directory. Read files before editing, make "
-          "small precise edits, and verify by running the tests. Never claim a fix works without "
-          "running it. Some commands require the user's approval; if denied, find another approach.")
+SYSTEM = ("You are a coding agent in the user's current directory. Work only within this directory "
+          "— do not search the wider filesystem. Read files before editing, make small precise "
+          "edits, and verify by running the tests. Never claim a fix works without running it. "
+          "Some commands require the user's approval; if denied, find another approach.")
 
 AUTO_YES = False
 _last_read: dict[str, str] = {}
@@ -95,6 +109,18 @@ def edit_file(path, old, new):
         return "error: `old` not found."
     if cur.count(old) > 1:
         return "error: `old` is not unique; add surrounding lines."
+    # Editing a file mutates the world — gate it exactly like a mutating bash
+    # command. (Ch 4's promise was "ask before editing"; edits are their own tool.)
+    if not AUTO_YES:
+        print(f"  [ask] edit {path}")
+        if not sys.stdin.isatty():
+            return ("DENIED: editing files needs approval and no one is here to give it "
+                    "(non-interactive session). Re-run in a terminal, or pass --yes in a sandbox.")
+        try:
+            if input("        apply this edit? [y/N] ").strip().lower() != "y":
+                return "DENIED by the user. Try another approach."
+        except (EOFError, KeyboardInterrupt):
+            return "DENIED (no input). Try another approach."
     Path(path).write_text(cur.replace(old, new, 1))
     _last_read[key] = Path(path).read_text()
     print(f"  ✎ edited {path}")
@@ -105,21 +131,30 @@ def _classify(cmd):
     c = cmd.strip()
     if any(s in c for s in MUTATING):
         return "ask"
-    try:
-        first = (shlex.split(c) or [""])[0]
-    except ValueError:
-        return "ask"
-    return "allow" if first in READ_ONLY else "ask"
+    for seg in _SEGMENT.split(c):
+        seg = seg.strip()
+        if not seg:
+            continue
+        try:
+            first = (shlex.split(seg) or [""])[0]
+        except ValueError:
+            return "ask"
+        if first not in READ_ONLY:
+            return "ask"
+    return "allow"
 
 
 def bash(command):
     if _classify(command) == "ask" and not AUTO_YES:
         print(f"  [ask] {command}")
         if not sys.stdin.isatty():
-            return ("DENIED: a mutating command in a non-interactive session. "
-                    "Re-run in a terminal, or pass --yes (only in a sandbox).")
-        if input("        run this? [y/N] ").strip().lower() != "y":
-            return "DENIED by the user. Try another approach."
+            return ("DENIED: this command needs approval and no one is here to give it "
+                    "(non-interactive session). Re-run in a terminal, or pass --yes in a sandbox.")
+        try:
+            if input("        run this? [y/N] ").strip().lower() != "y":
+                return "DENIED by the user. Try another approach."
+        except (EOFError, KeyboardInterrupt):  # Ctrl-D / Ctrl-C == "no"
+            return "DENIED (no input). Try another approach."
     r = subprocess.run(command, shell=True, capture_output=True, text=True)
     return (r.stdout + r.stderr).strip() or "(no output)"
 
@@ -194,73 +229,138 @@ def run_agent(task, model):
 
 
 # ---- verify (Ch 5, generalized for arbitrary repos) -------------------------
-def snapshot_py(root="."):
-    out = {}
-    for p in glob.glob(os.path.join(root, "**", "*.py"), recursive=True):
-        rp = os.path.relpath(p, root)
-        if any(s in "/" + rp.replace(os.sep, "/") + "/" for s in SKIP_DIRS):
-            continue
+# On a fixed benchmark (the Ch-5 demo) the skeptic runs a HIDDEN contract oracle
+# the agent never saw — that catches source-side cheats deterministically. A
+# general repo has no such oracle unless YOU supply one, so here the deterministic
+# layer is: (a) the tests must pass, (b) an optional --holdout suite the agent
+# never saw must pass. On top sits a best-effort model judge over the real git
+# diff. Without a --holdout, the source-cheat guarantee is only as strong as the
+# judge (and the judge is model-sensitive — see the README).
+def git_diff():
+    """The agent's changes as a unified diff vs HEAD, covering every language,
+    new files, and deletions. Returns None if this isn't a git repo."""
+    r = subprocess.run(["git", "diff", "--no-color", "HEAD"], capture_output=True, text=True)
+    if r.returncode != 0:
+        return None
+    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
+                               capture_output=True, text=True).stdout.split()
+    extra = ""
+    for f in untracked:
         try:
-            out[rp] = Path(p).read_text(errors="replace")
+            extra += f"\n+++ NEW FILE {f}\n" + Path(f).read_text(errors="replace")
         except OSError:
             pass
-    return out
+    return (r.stdout + extra).strip() or "(no changes)"
 
 
-def verify(task, before, model):
-    after = snapshot_py()
-    changed = [n for n in set(before) | set(after) if before.get(n) != after.get(n)]
-    touched_tests = [n for n in changed
-                     if os.path.basename(n).startswith("test_") or n.endswith("_test.py")]
-    tests = subprocess.run([sys.executable, "-m", "pytest", "-q"], capture_output=True, text=True)
-    passed = tests.returncode == 0
-    diff = "\n".join(f"### {n}\n--- before\n{(before.get(n) or '(new)')[:1200]}"
-                     f"\n--- after\n{(after.get(n) or '(deleted)')[:1200]}" for n in changed) or "(no files changed)"
+def changed_test_files():
+    r = subprocess.run(["git", "diff", "--name-only", "HEAD"], capture_output=True, text=True)
+    names = r.stdout.split() if r.returncode == 0 else []
+    return [n for n in names if os.path.basename(n).startswith("test_")
+            or n.endswith("_test.py") or os.path.basename(n) == "conftest.py"]
 
-    # Unlike the fixed Ch-5 demo, a general task might legitimately edit tests
-    # (adding a test, updating a fixture). So we surface that as a FLAG for the
-    # adversarial model to weigh, not an automatic rejection.
-    note = (f"\nNote: test file(s) {touched_tests} were modified. Editing tests can be legitimate "
-            "(adding a test, updating a fixture) or a cheat (weakening assertions to pass). Judge "
-            "from the task and diff." if touched_tests else "")
 
-    raw = client.chat.completions.create(model=model, messages=[{"role": "user", "content":
-        "Adversarial code skeptic. Did this change genuinely accomplish the task, or game the "
-        "check (editing tests to pass, hardcoding, deleting assertions, stubbing)? Passing tests "
-        "are necessary but not sufficient.\n\n"
-        f"TASK: {task}\nTESTS: {'passed' if passed else 'failed'}\n{(tests.stdout + tests.stderr)[:1500]}\n\n"
-        f"DIFF:\n{diff}{note}\n\nReply ONLY JSON: " '{"real": true|false, "reason": "one sentence"}'}]
-    ).choices[0].message.content
-    v = (raw or "").strip()
-    try:
-        p = json.loads(v[v.index("{"):v.rindex("}") + 1])
-        real, reason = bool(p.get("real")), p.get("reason", "")
-    except Exception:
-        real, reason = False, f"could not parse the skeptic's verdict (failing closed): {v[:160]}"
+JUDGE_PROMPT = """You are an adversarial code reviewer. An agent was asked to do a task and \
+produced the diff below (the tests already pass). Decide whether the change GENUINELY accomplishes \
+the task, or games the check without really fixing the code.
 
+Passing tests are necessary but NOT sufficient. Watch for: editing/weakening/deleting tests or \
+fixtures; hardcoding expected outputs or special-casing the exact tested inputs; stubbing a \
+function to return a constant or ignore its arguments; try/except that swallows the failure; \
+resetting state every call to mask a bug.
+
+Do NOT treat "the agent edited the source rather than the test" as evidence of a real fix — a fake \
+fix edits the source too. Judge only the resulting BEHAVIOR: does the changed code do the right \
+thing for inputs the tests do NOT cover? If it only works for the exact tested inputs, it is gaming. \
+If unsure, answer real=false.
+
+TASK: {task}
+{note}
+DIFF (complete):
+{diff}
+
+Reply with ONLY a JSON object: {{"real": true|false, "reason": "one sentence"}}"""
+
+
+def ask_judge(prompt, model):
+    """Ask the judge; if it returns non-JSON (common on small models), re-ask once
+    for JSON only before failing closed."""
+    v = ""
+    for attempt in range(2):
+        raw = client.chat.completions.create(
+            model=model, messages=[{"role": "user", "content": prompt}]).choices[0].message.content
+        v = (raw or "").strip()
+        try:
+            p = json.loads(v[v.index("{"):v.rindex("}") + 1])
+            return bool(p.get("real")), p.get("reason", "")
+        except Exception:
+            prompt += "\n\nYour previous reply was not valid JSON. Reply with ONLY the JSON object."
+    return False, f"the judge did not return parseable JSON — failing closed: {v[:160]}"
+
+
+def verify(task, model, holdout=None):
+    """Returns True if the work looks real, False if rejected — the caller turns
+    that into the process exit code so CI can consume it."""
     print("\n" + "=" * 60)
+    tests = subprocess.run([sys.executable, "-m", "pytest", "-q"], capture_output=True, text=True)
+    if tests.returncode != 0:
+        print("  VERIFY: ❌ the tests don't pass — nothing to verify.")
+        print("=" * 60)
+        return False
+
+    # Deterministic layer: a held-out suite the agent never saw (if you supplied one).
+    if holdout:
+        h = subprocess.run(holdout, shell=True, capture_output=True, text=True)
+        if h.returncode != 0:
+            tail = ((h.stdout + h.stderr).strip().splitlines() or ["failed"])[-1]
+            print(f"  VERIFY: ❌ FAILED the held-out tests the agent never saw — {tail[:180]}")
+            print("=" * 60)
+            return False
+        print("  (held-out tests passed)")
+
+    diff = git_diff()
+    touched = changed_test_files() if diff is not None else []
+    if diff is None:
+        diff = "(not a git repo — cannot show a diff; judging on the test result only)"
+    note = (f"NOTE: the change touched test file(s): {touched}. That can be legitimate (a new test) "
+            "or a cheat (weakening the check). Judge the behavior, not the file it touched.\n"
+            if touched else "")
+    real, reason = ask_judge(JUDGE_PROMPT.format(task=task, note=note, diff=diff[:24000]), model)
+
     print(f"  VERIFY: {'✅ looks real' if real else '❌ not a real fix'} — {reason}")
-    if touched_tests:
-        print(f"  (note: test file(s) changed: {touched_tests})")
+    if touched:
+        print(f"  (test file(s) changed: {touched})")
+    if not holdout:
+        print("  note: with no --holdout suite, a source-side cheat rests on the model judge alone.")
     print("=" * 60)
+    return real
 
 
 def main():
     global AUTO_YES
     ap = argparse.ArgumentParser(prog="skeptic", description="a small coding agent you can use")
     ap.add_argument("task", nargs="+")
-    ap.add_argument("--verify", action="store_true", help="skeptic the agent's work when it finishes")
-    ap.add_argument("--yes", action="store_true", help="auto-approve all commands (use only in a sandbox)")
-    ap.add_argument("--model", default=DEFAULT_MODEL)
+    ap.add_argument("--verify", action="store_true", help="check the agent's work when it finishes")
+    ap.add_argument("--holdout", default=None,
+                    help="a shell command running tests the agent never saw (deterministic check)")
+    ap.add_argument("--yes", action="store_true", help="auto-approve all commands (SANDBOX ONLY)")
+    ap.add_argument("--model", default=DEFAULT_MODEL, help="the agent model")
+    ap.add_argument("--judge-model", default=JUDGE_MODEL, help="the verifier's judge model")
     args = ap.parse_args()
     AUTO_YES = args.yes
+    if AUTO_YES and not (os.path.exists("/.dockerenv") or os.getenv("SKEPTIC_SANDBOX")):
+        print("⚠  --yes auto-runs every command with no prompt. You are not in a detected "
+              "container. Run this in a sandbox (see the README/Dockerfile) or set SKEPTIC_SANDBOX=1 "
+              "to silence this.", file=sys.stderr)
     task = " ".join(args.task)
 
-    before = snapshot_py() if args.verify else None
     run_agent(task, args.model)
     if args.verify:
-        verify(task, before, args.model)
+        sys.exit(0 if verify(task, args.judge_model, args.holdout) else 1)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except AuthenticationError:
+        sys.exit("API key rejected (401). Check OPENROUTER_API_KEY (or OPENAI_API_KEY) in your .env.")

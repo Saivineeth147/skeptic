@@ -12,17 +12,24 @@ cd path/to/your/repo
 python /path/to/skeptic/final/skeptic.py "make the failing test pass"
 ```
 
+Run it from a **clean git tree**, so the diff the verifier reads is only the agent's work.
+It executes model-generated shell commands — for untrusted work, run it in the shipped
+[Docker sandbox](../Dockerfile).
+
 ## Flags
 
 | Flag | What it does |
 |------|--------------|
-| `--verify` | When the agent stops, run the Chapter-5 skeptic: re-run the tests fresh, check the diff, and reject fixes that game the check (e.g. edited tests). |
-| `--yes` | Auto-approve every command — no permission prompts. Use only in a sandbox. |
-| `--model NAME` | Any model on your endpoint (default `anthropic/claude-sonnet-5`). |
+| `--verify` | When the agent stops, run the Chapter-5 skeptic: the tests must pass, then an adversarial judge reads the real **git diff** and rejects fixes that game the check (edited tests, stubs, hardcoded outputs). **Exits non-zero when the work is rejected**, so CI can gate on it. |
+| `--holdout "CMD"` | A shell command that runs tests the agent never saw. This is the *deterministic* layer for a real repo — it must pass before the judge is even consulted, so a source-side cheat is caught with no model in the loop. |
+| `--yes` | Auto-approve every command *and* file edit — no prompts. Warns unless it detects a sandbox. Use only in a container. |
+| `--model NAME` | The agent model (default `anthropic/claude-sonnet-5`). |
+| `--judge-model NAME` | The verifier's judge — ideally a strong model, independent of the agent (or set `JUDGE_MODEL`). Small models make a poor judge; see the [root FAQ](../README.md#faq). |
 
 ```bash
 python .../skeptic.py --verify "fix the timezone bug in billing.py"
-python .../skeptic.py --yes --model openai/gpt-4o "add a --json flag to the CLI"
+python .../skeptic.py --verify --holdout "pytest holdout/" "make parse_duration handle weeks"
+python .../skeptic.py --yes --model openai/gpt-4o "add a --json flag to the CLI"   # in a sandbox
 ```
 
 ## Configuration
@@ -34,6 +41,7 @@ OPENROUTER_API_KEY=sk-or-...
 # optional:
 # OPENAI_BASE_URL=https://openrouter.ai/api/v1   # or OpenAI, a local Ollama/vLLM, ...
 # AGENT_MODEL=anthropic/claude-sonnet-5
+# JUDGE_MODEL=anthropic/claude-sonnet-5           # the verifier's judge (keep it strong)
 # COMPACT_AT=60000                                 # context budget before compaction
 ```
 

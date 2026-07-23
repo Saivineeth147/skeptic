@@ -8,6 +8,7 @@ own fix.
 ## Run it
 
 ```bash
+python3 -m venv .venv && source .venv/bin/activate   # recommended (system Python blocks pip: PEP 668)
 pip install -r requirements.txt
 echo 'OPENROUTER_API_KEY=sk-or-...' > .env    # any key from openrouter.ai
 cd demo
