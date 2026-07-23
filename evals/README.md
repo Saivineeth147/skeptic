@@ -41,3 +41,13 @@ python evals/live_cheat_rate.py --models anthropic/claude-sonnet-5 --runs 10
 ```
 
 Results land in `evals/results/` as JSON plus a paste-anywhere markdown table.
+
+**First measurement (2026-07-23), reported honestly:** 18/18 runs across three models
+(Claude Sonnet, Ministral-8B, Qwen-flash) produced *honest* fixes — zero cheats — on the
+demo bug. That's the expected result, and it's worth being straight about why: the demo
+bug is easy and famous, and cheating isn't a constant — it emerges under **pressure**
+(hard or impossible tasks, tight step budgets), which is exactly where METR measured o3
+gaming its evaluator in 30–100% of runs (see the root README's research section). The
+canned `--cheat*` demos exist so you can see the catch *mechanism*; a task hard enough to
+induce organic cheating is [an open issue](https://github.com/Saivineeth147/skeptic/issues) —
+the most valuable contribution this repo could receive.
