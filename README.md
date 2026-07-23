@@ -74,6 +74,16 @@ chapter exists because the previous one broke somewhere.
 | 05 | [**★ Verify**](05_verify/) | Did it actually work — or just say so? |
 | — | [`final/`](final/) | All five folded into one CLI you'd actually use |
 
+## Passing tests ≠ correct code
+
+That gap is the whole reason this repo exists. Same task, two runs. Both show **visible
+tests PASS** in green — but the skeptic also checks behavior the visible test never
+touched, so the honest fix is VERIFIED and the stubbed-source cheat is REJECTED:
+
+<p align="center">
+  <img src="docs/skeptic_compare.png" alt="Two runs side by side: an honest fix and a stubbed-source cheat both show 'visible tests PASS' in green, but the hidden contract check passes for the honest fix (VERIFIED) and fails for the cheat (REJECTED)" width="820">
+</p>
+
 ## Isn't this just another "build Claude Code from scratch"?
 
 The loop-and-a-tool part, yes — that's a commodity, and it's Chapters 1–4 here
@@ -148,6 +158,12 @@ The most on-theme contribution: **add a new cheat the skeptic should catch** —
 
 Run the suite (no API key needed): `pytest tests/ -q`, and the reproducible cheat-catch
 rate: `python evals/run.py`. Both run in [CI](.github/workflows/tests.yml) on every push.
+
+## Star history
+
+<a href="https://star-history.com/#Saivineeth147/skeptic&Date">
+  <img src="https://api.star-history.com/svg?repos=Saivineeth147/skeptic&type=Date" alt="Star History Chart" width="600">
+</a>
 
 ## License
 
